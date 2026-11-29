@@ -497,17 +497,9 @@ export default function ReaderPage() {
       // Android WebView cookies and would otherwise trigger a fresh challenge each time.
       let data = null;
       if (activeProjectId && prefersNativeBrowser(activeProjectId)) {
-        try {
-          const nativePage = await prefetchWithNativeBrowser(targetUrl);
-          if (nativePage) data = await parseNativePage(nativePage);
-        } catch (nativePrefetchError) {
-          console.info('Native session prefetch needs visible verification:', nativePrefetchError);
-        }
-        if (!data) {
-          const visiblePage = await fetchWithNativeBrowser(targetUrl);
-          if (!visiblePage) throw new Error('ไม่สามารถเปิด WebView เพื่อดึงเนื้อหาใหม่ได้');
-          data = await parseNativePage(visiblePage);
-        }
+        const visiblePage = await fetchWithNativeBrowser(targetUrl);
+        if (!visiblePage) throw new Error('ไม่สามารถเปิด WebView เพื่อดึงเนื้อหาใหม่ได้');
+        data = await parseNativePage(visiblePage);
       }
 
       // Before the app has a verified WebView session, try direct fetch first.
@@ -539,7 +531,7 @@ export default function ReaderPage() {
           if (failure.code === 'WEBVIEW_REQUIRED' || failure.status === 428) {
             nativePage = await fetchWithNativeBrowser(targetUrl);
           } else if (failure.code === 'DIRECT_FETCH_FAILED') {
-            nativePage = await prefetchWithNativeBrowser(targetUrl);
+            nativePage = await fetchWithNativeBrowser(targetUrl);
           } else {
             throw serverError;
           }
