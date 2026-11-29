@@ -415,7 +415,7 @@ public class BrowserFetchPlugin extends Plugin {
 
         Button sendButton = new Button(getActivity());
         sendButton.setText("ยืนยันสารบัญและส่งเข้าแอป");
-        sendButton.setEnabled(false);
+        sendButton.setEnabled(true);
         actions.addView(sendButton, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         Button closeButton = new Button(getActivity());
@@ -494,8 +494,8 @@ public class BrowserFetchPlugin extends Plugin {
                                     ? "หน้าเว็บพร้อมแล้ว — ตรวจสอบสารบัญ เลื่อนหน้าเว็บหรือกดขยายรายการตอนให้ครบ จากนั้นกดยืนยันสารบัญ"
                                     : "หน้าเว็บพร้อมแล้ว — ตรวจสอบเนื้อหา จากนั้นกดยืนยันเพื่อส่งเข้าแอป");
                             } else {
-                                sendButton.setEnabled(false);
-                                status.setText(expandToc ? "กำลังตรวจสอบความพร้อมของสารบัญ (" + stablePolls[0] + "/3)" : "กำลังเตรียมหน้าเว็บ…");
+                                sendButton.setEnabled(true);
+                                status.setText(expandToc ? "กำลังโหลดรายการสารบัญ — กดส่งได้ทันทีเมื่อพร้อม" : "หน้าเว็บกำลังโหลด — กดส่งได้ทันทีเมื่อพร้อม");
                             }
                         }
                     } catch (Exception ignored) {
@@ -514,7 +514,7 @@ public class BrowserFetchPlugin extends Plugin {
                 stablePolls[0] = 0;
                 lastSignature[0] = "";
                 handler.removeCallbacks(pollTask[0]);
-                sendButton.setEnabled(false);
+                sendButton.setEnabled(true);
                 status.setText("กำลังโหลดหน้าเว็บและตรวจสอบ CAPTCHA…");
             }
 
@@ -522,8 +522,8 @@ public class BrowserFetchPlugin extends Plugin {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 CookieManager.getInstance().flush();
-                status.setText("กำลังตรวจสอบหน้าเว็บ — รอให้สารบัญโหลดครบก่อนยืนยัน");
-                sendButton.setEnabled(false);
+                status.setText("หน้าเว็บเปิดแล้ว — ตรวจสอบหรือขยายสารบัญตามต้องการ แล้วกดส่งได้ทันที");
+                sendButton.setEnabled(true);
                 handler.removeCallbacks(pollTask[0]);
                 handler.postDelayed(pollTask[0], expandToc ? 1200 : 300);
             }
@@ -573,7 +573,7 @@ public class BrowserFetchPlugin extends Plugin {
     ) {
         if (finished[0] || captureInProgress[0]) return;
         captureInProgress[0] = true;
-        status.setText("กำลังตรวจสอบหน้าเว็บ…");
+        status.setText("กำลังส่งเนื้อหาจากหน้าเว็บเข้าแอป…");
         String script = "(()=>{const root=document.documentElement?document.documentElement.cloneNode(true):null;if(root)root.querySelectorAll('script,style,noscript').forEach(node=>node.remove());let nextUrl='';if("+expandToc+"){const norm=s=>(s||'').replace(/\\s+/g,'').trim().toLowerCase();const pagerSelectors='[class*=pagination],[id*=pagination],[class*=pager],[id*=pager],[class*=pages],[id*=pages],[class*=page-list],[id*=page-list]';const pagers=[...document.querySelectorAll(pagerSelectors)];for(const box of pagers){const current=box.querySelector('.active,.current,.on,[aria-current=page]');if(current){let sibling=current.nextElementSibling;while(sibling&&!sibling.querySelector('a')&&sibling.tagName!=='A')sibling=sibling.nextElementSibling;const a=sibling?(sibling.matches('a')?sibling:sibling.querySelector('a')):null;if(a&&a.href){nextUrl=a.href;break;}}}if(!nextUrl){const links=[...document.querySelectorAll('a[href]')];const a=links.find(el=>{const t=norm(el.innerText||el.textContent);const rel=norm(el.getAttribute('rel'));const inPager=!!el.closest(pagerSelectors);return rel==='next'||(inPager&&/^(下一页|下页|下一頁|後頁|后页|next|›|»|>)$/.test(t));});if(a)nextUrl=a.href;}if(nextUrl){try{const n=new URL(nextUrl,location.href);if(n.origin!==location.origin||n.href===location.href)nextUrl='';else nextUrl=n.href;}catch(e){nextUrl='';}}}return JSON.stringify({title:document.title||'',url:location.href,html:root?('<!doctype html>'+root.outerHTML):'',bodyText:document.body?document.body.innerText:'',nextUrl:nextUrl})})()";
         webView.evaluateJavascript(script, value -> {
             if (finished[0]) return;
@@ -591,41 +591,6 @@ public class BrowserFetchPlugin extends Plugin {
                 String title = page.optString("title", "");
                 String pageUrl = page.optString("url", "");
                 String nextUrl = page.optString("nextUrl", "");
-                String lowerText = bodyText.toLowerCase(Locale.ROOT);
-                String lowerHtml = html.toLowerCase(Locale.ROOT);
-                String lowerTitle = title.toLowerCase(Locale.ROOT);
-                String lowerUrl = pageUrl.toLowerCase(Locale.ROOT);
-
-                // Keep native capture aligned with the server classifier. Natural-language
-                // phrases and an embedded Turnstile widget are not proof that the whole
-                // page is a challenge; only challenge-page markers or explicit challenge text are.
-                boolean challenge = lowerUrl.contains("/cdn-cgi/challenge-platform/")
-                    || lowerHtml.contains("__cf_chl_")
-                    || lowerHtml.contains("cf-browser-verification")
-                    || lowerHtml.contains("id=\"challenge-form\"")
-                    || lowerHtml.contains("id='challenge-form'")
-                    || lowerHtml.contains("id=\"challenge-running\"")
-                    || lowerHtml.contains("class=\"cf-challenge")
-                    || lowerHtml.contains("data-cf-challenge")
-                    || bodyText.contains("正在验证浏览器")
-                    || bodyText.contains("检查您是否为机器人")
-                    || bodyText.contains("检查您不是机器人")
-                    || bodyText.contains("ตรวจสอบว่าคุณไม่ใช่บอต")
-                    || bodyText.contains("กำลังตรวจสอบว่าคุณไม่ใช่บอต");
-
-                if (challenge) {
-                    captureInProgress[0] = false;
-                    status.setText("ยังเป็นหน้าตรวจสอบของเว็บไซต์ — กรุณาทำ CAPTCHA ให้ผ่าน ระบบจะลองดึงเนื้อหาให้อัตโนมัติ");
-                    handler.postDelayed(pollRunnable, 1200);
-                    return;
-                }
-                if (html.length() < 300 || bodyText.trim().length() < 80) {
-                    captureInProgress[0] = false;
-                    status.setText("ยังไม่พบเนื้อหาบทที่สมบูรณ์ ลองรอให้หน้าเว็บโหลดเพิ่ม หรือกดส่งเนื้อหาเอง");
-                    handler.postDelayed(pollRunnable, 1200);
-                    return;
-                }
-
                 CookieManager.getInstance().flush();
                 if (!expandToc && isManatokiUrl(pageUrl)) {
                     status.setText("กำลังเรียก API และถอดรหัสเนื้อหา Manatoki…");
