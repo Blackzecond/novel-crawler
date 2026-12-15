@@ -474,7 +474,7 @@ export default function ReaderPage() {
           window.scrollTo({ top: 0, behavior: 'smooth' }); return;
         }
       }
-      const parseNativePage = async (nativePage: { url: string; html: string } | null) => {
+      const parseNativePage = async (nativePage: { url: string; html: string; captureMs?: number; htmlBytes?: number } | null) => {
         if (!nativePage) return null;
         const parseStartedAt = performance.now();
         const fallbackRes = await fetch('/api/parse', {
