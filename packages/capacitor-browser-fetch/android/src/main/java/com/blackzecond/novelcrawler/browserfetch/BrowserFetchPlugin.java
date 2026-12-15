@@ -574,7 +574,51 @@ public class BrowserFetchPlugin extends Plugin {
         if (finished[0] || captureInProgress[0]) return;
         captureInProgress[0] = true;
         status.setText("กำลังส่งเนื้อหาจากหน้าเว็บเข้าแอป…");
-        String script = "(()=>{const root=document.documentElement?document.documentElement.cloneNode(true):null;if(root)root.querySelectorAll('script,style,noscript').forEach(node=>node.remove());let nextUrl='';if("+expandToc+"){const norm=s=>(s||'').replace(/\\s+/g,'').trim().toLowerCase();const pagerSelectors='[class*=pagination],[id*=pagination],[class*=pager],[id*=pager],[class*=pages],[id*=pages],[class*=page-list],[id*=page-list]';const pagers=[...document.querySelectorAll(pagerSelectors)];for(const box of pagers){const current=box.querySelector('.active,.current,.on,[aria-current=page]');if(current){let sibling=current.nextElementSibling;while(sibling&&!sibling.querySelector('a')&&sibling.tagName!=='A')sibling=sibling.nextElementSibling;const a=sibling?(sibling.matches('a')?sibling:sibling.querySelector('a')):null;if(a&&a.href){nextUrl=a.href;break;}}}if(!nextUrl){const links=[...document.querySelectorAll('a[href]')];const a=links.find(el=>{const t=norm(el.innerText||el.textContent);const rel=norm(el.getAttribute('rel'));const inPager=!!el.closest(pagerSelectors);return rel==='next'||(inPager&&/^(下一页|下页|下一頁|後頁|后页|next|›|»|>)$/.test(t));});if(a)nextUrl=a.href;}if(nextUrl){try{const n=new URL(nextUrl,location.href);if(n.origin!==location.origin||n.href===location.href)nextUrl='';else nextUrl=n.href;}catch(e){nextUrl='';}}}return JSON.stringify({title:document.title||'',url:location.href,html:root?('<!doctype html>'+root.outerHTML):'',bodyText:document.body?document.body.innerText:'',nextUrl:nextUrl})})()";
+        final long captureStartedAt = System.currentTimeMillis();
+
+        // Manatoki's extractor reads the live page and its API session. Do not
+        // serialize the entire DOM first: that snapshot is discarded anyway.
+        if (!expandToc && isManatokiUrl(webView.getUrl())) {
+            status.setText("กำลังเรียก API และถอดรหัสเนื้อหา Manatoki…");
+            runManatokiExtractor(webView, handler, finished, extraction -> {
+                if (finished[0]) return;
+                try {
+                    if (!extraction.optBoolean("ok")) {
+                        captureInProgress[0] = false;
+                        status.setText("ดึงเนื้อหา Manatoki ไม่สำเร็จ: "
+                            + extraction.optString("error", "ไม่ทราบสาเหตุ"));
+                        handler.postDelayed(pollRunnable, 1200);
+                        return;
+                    }
+                    String extractedHtml = extraction.optString("html", "");
+                    String extractedTitle = extraction.optString("title", "");
+                    String extractedUrl = extraction.optString("url", webView.getUrl());
+                    if (extractedHtml.length() < 100 || !extractedHtml.contains("reader-content")) {
+                        captureInProgress[0] = false;
+                        status.setText("ถอดรหัส Manatoki แล้วแต่ไม่พบเนื้อหาที่อ่านได้");
+                        handler.postDelayed(pollRunnable, 1200);
+                        return;
+                    }
+                    finished[0] = true;
+                    call.setKeepAlive(false);
+                    JSObject result = new JSObject();
+                    result.put("url", extractedUrl);
+                    result.put("title", extractedTitle);
+                    result.put("html", extractedHtml);
+                    result.put("captureMs", System.currentTimeMillis() - captureStartedAt);
+                    result.put("htmlBytes", extractedHtml.getBytes(StandardCharsets.UTF_8).length);
+                    call.resolve(result);
+                    dialog.dismiss();
+                } catch (Exception extractionError) {
+                    captureInProgress[0] = false;
+                    status.setText("อ่านผลการถอดรหัส Manatoki ไม่สำเร็จ");
+                    handler.postDelayed(pollRunnable, 1200);
+                }
+            });
+            return;
+        }
+
+        String script = "(()=>{const root=document.documentElement?document.documentElement.cloneNode(true):null;if(root)root.querySelectorAll('script,style,noscript').forEach(node=>node.remove());let nextUrl='';if("+expandToc+"){const norm=s=>(s||'').replace(/\\s+/g,'').trim().toLowerCase();const pagerSelectors='[class*=pagination],[id*=pagination],[class*=pager],[id*=pager],[class*=pages],[id*=pages],[class*=page-list],[id*=page-list]';const pagers=[...document.querySelectorAll(pagerSelectors)];for(const box of pagers){const current=box.querySelector('.active,.current,.on,[aria-current=page]');if(current){let sibling=current.nextElementSibling;while(sibling&&!sibling.querySelector('a')&&sibling.tagName!=='A')sibling=sibling.nextElementSibling;const a=sibling?(sibling.matches('a')?sibling:sibling.querySelector('a')):null;if(a&&a.href){nextUrl=a.href;break;}}}if(!nextUrl){const links=[...document.querySelectorAll('a[href]')];const a=links.find(el=>{const t=norm(el.innerText||el.textContent);const rel=norm(el.getAttribute('rel'));const inPager=!!el.closest(pagerSelectors);return rel==='next'||(inPager&&/^(下一页|下页|下一頁|後頁|后页|next|›|»|>)$/.test(t));});if(a)nextUrl=a.href;}if(nextUrl){try{const n=new URL(nextUrl,location.href);if(n.origin!==location.origin||n.href===location.href)nextUrl='';else nextUrl=n.href;}catch(e){nextUrl='';}}}return JSON.stringify({title:document.title||'',url:location.href,html:root?('<!doctype html>'+root.outerHTML):'',nextUrl:nextUrl})})()";
         webView.evaluateJavascript(script, value -> {
             if (finished[0]) return;
             if (value == null || "null".equals(value)) {
@@ -587,48 +631,10 @@ public class BrowserFetchPlugin extends Plugin {
                 Object decoded = new JSONTokener(value).nextValue();
                 JSONObject page = new JSONObject(String.valueOf(decoded));
                 String html = page.optString("html", "");
-                String bodyText = page.optString("bodyText", "");
                 String title = page.optString("title", "");
                 String pageUrl = page.optString("url", "");
                 String nextUrl = page.optString("nextUrl", "");
                 CookieManager.getInstance().flush();
-                if (!expandToc && isManatokiUrl(pageUrl)) {
-                    status.setText("กำลังเรียก API และถอดรหัสเนื้อหา Manatoki…");
-                    runManatokiExtractor(webView, handler, finished, extraction -> {
-                        if (finished[0]) return;
-                        try {
-                            if (!extraction.optBoolean("ok")) {
-                                captureInProgress[0] = false;
-                                status.setText("ดึงเนื้อหา Manatoki ไม่สำเร็จ: "
-                                    + extraction.optString("error", "ไม่ทราบสาเหตุ"));
-                                handler.postDelayed(pollRunnable, 1200);
-                                return;
-                            }
-                            String extractedHtml = extraction.optString("html", "");
-                            String extractedTitle = extraction.optString("title", title);
-                            String extractedUrl = extraction.optString("url", pageUrl);
-                            if (extractedHtml.length() < 100 || !extractedHtml.contains("reader-content")) {
-                                captureInProgress[0] = false;
-                                status.setText("ถอดรหัส Manatoki แล้วแต่ไม่พบเนื้อหาที่อ่านได้");
-                                handler.postDelayed(pollRunnable, 1200);
-                                return;
-                            }
-                            finished[0] = true;
-                            call.setKeepAlive(false);
-                            JSObject result = new JSObject();
-                            result.put("url", extractedUrl);
-                            result.put("title", extractedTitle);
-                            result.put("html", extractedHtml);
-                            call.resolve(result);
-                            dialog.dismiss();
-                        } catch (Exception extractionError) {
-                            captureInProgress[0] = false;
-                            status.setText("อ่านผลการถอดรหัส Manatoki ไม่สำเร็จ");
-                            handler.postDelayed(pollRunnable, 1200);
-                        }
-                    });
-                    return;
-                }
                 if (expandToc) {
                     capturedTocPages.put(new JSONObject().put("url", pageUrl).put("title", title).put("html", html));
                     if (!nextUrl.isEmpty() && !visitedTocPages.contains(nextUrl) && capturedTocPages.length() < 50) {
@@ -653,6 +659,8 @@ public class BrowserFetchPlugin extends Plugin {
                     result.put("title", title);
                     result.put("html", html);
                 }
+                result.put("captureMs", System.currentTimeMillis() - captureStartedAt);
+                result.put("htmlBytes", html.getBytes(StandardCharsets.UTF_8).length);
                 call.resolve(result);
                 dialog.dismiss();
             } catch (Exception error) {
