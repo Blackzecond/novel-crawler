@@ -21,7 +21,7 @@ import {
 } from '@/lib/cloudPreferences';
 import DetectedGlossaryModal, { DetectedGlossaryItem } from '@/components/DetectedGlossaryModal';
 import { fetchWithNativeBrowser, prefetchWithNativeBrowser, prefersNativeBrowser, rememberNativeBrowser } from '@/lib/nativeBrowserFetch';
-import { escapeReaderText, restoreCachedReaderContent, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
+import { escapeReaderText, restoreCachedReaderContent, extractCopyText, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
 
 interface ArticleData {
   title: string;
@@ -1283,7 +1283,8 @@ export default function ReaderPage() {
   const handleCopy = async () => {
     if (!article) return;
     const rules = readerProject?.wordReplacements ?? [];
-    const visibleText = showTranslation && article.translatedText ? applyWordReplacements(article.translatedText, rules) : applyWordReplacements(article.textContent.trim(), rules);
+    const sourceText = extractCopyText(article.content, article.textContent);
+    const visibleText = showTranslation && article.translatedText ? applyWordReplacements(article.translatedText, rules) : applyWordReplacements(sourceText, rules);
     const textToCopy = `${article.title}\n\n${visibleText}`;
     await navigator.clipboard.writeText(textToCopy);
     setCopied(true);
