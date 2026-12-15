@@ -141,3 +141,17 @@ test('cached chapter restoration preserves paragraph breaks and escapes legacy p
   assert.equal(restoreCachedReaderContent('<p>flattened</p>', 'first paragraph\n\nsecond paragraph'), '<p>first paragraph</p><p>second paragraph</p>');
   assert.equal(restoreCachedReaderContent(null, '<unsafe>&'), '<p>&lt;unsafe&gt;&amp;</p>');
 });
+
+
+test('copy text is reconstructed from cached paragraph HTML instead of flattened plain text', async () => {
+  const { extractCopyText } = await import('../lib/readerIntegrity.mjs');
+  assert.equal(
+    extractCopyText('<p>first paragraph</p><p>second<br>line</p>', 'first paragraph second line'),
+    'first paragraph\\n\\nsecond\\nline',
+  );
+  assert.equal(
+    extractCopyText('<p>A &amp; B</p><p>&lt;C&gt;</p>', 'flattened'),
+    'A & B\\n\\n<C>',
+  );
+  assert.equal(extractCopyText('', 'fallback\\r\\ntext'), 'fallback\\ntext');
+});
