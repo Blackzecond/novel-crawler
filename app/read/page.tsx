@@ -495,7 +495,7 @@ export default function ReaderPage() {
           webviewCaptureMs: nativePage.captureMs ?? null,
           htmlBytes: nativePage.htmlBytes ?? new TextEncoder().encode(nativePage.html).byteLength,
           serverRoundTripMs: Math.round(performance.now() - parseStartedAt),
-          serverParseMs: fallbackData.timings?.parseMs ?? null,
+          serverParseMs: fallbackData.timings?.totalParseMs ?? null,
         });
         return fallbackData;
       };
