@@ -21,7 +21,7 @@ import {
 } from '@/lib/cloudPreferences';
 import DetectedGlossaryModal, { DetectedGlossaryItem } from '@/components/DetectedGlossaryModal';
 import { fetchWithNativeBrowser, prefetchWithNativeBrowser, prefersNativeBrowser, rememberNativeBrowser } from '@/lib/nativeBrowserFetch';
-import { escapeReaderText, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
+import { escapeReaderText, restoreCachedReaderContent, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
 
 interface ArticleData {
   title: string;
@@ -356,7 +356,7 @@ export default function ReaderPage() {
           if (cached && (cached.url !== targetUrl || cached.status === 'pending')) cached = null;
 
           if (cached && (cached.readerContent !== undefined || cached.originalText !== undefined)) {
-            const cachedHtml = cached.readerContent ?? (cached.originalText ?? '').split(/\\n{2,}/).map((paragraph: string) => `<p>${escapeReaderText(paragraph).replace(/\\n/g, '<br>')}</p>`).join('');
+            const cachedHtml = restoreCachedReaderContent(cached.readerContent, cached.originalText);
             const cachedArticle: ArticleData = {
               title: cached.title,
               chapterId: cached.id,
@@ -441,7 +441,7 @@ export default function ReaderPage() {
       if (!forceRender && activeProjectId && project && chapter && chapter.status !== 'pending') {
         if (cached && (cached.readerContent !== undefined || cached.originalText !== undefined)) {
           const index = project.chapters.findIndex((item) => item.url === targetUrl);
-          const cachedHtml = cached.readerContent ?? (cached.originalText ?? '').split(/\\n{2,}/).map((paragraph: string) => `<p>${escapeReaderText(paragraph).replace(/\\n/g, '<br>')}</p>`).join('');
+          const cachedHtml = restoreCachedReaderContent(cached.readerContent, cached.originalText);
           const cachedArticle: ArticleData = {
             title: chapter.title, chapterId: chapter.id, sourceUrl: targetUrl, projectId: activeProjectId, content: cachedHtml,
             translatedText: cached.translatedText,
@@ -476,6 +476,7 @@ export default function ReaderPage() {
       }
       const parseNativePage = async (nativePage: { url: string; html: string } | null) => {
         if (!nativePage) return null;
+        const parseStartedAt = performance.now();
         const fallbackRes = await fetch('/api/parse', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -489,6 +490,13 @@ export default function ReaderPage() {
           throw fallbackError;
         }
         if (activeProjectId) rememberNativeBrowser(activeProjectId);
+        console.info('[ReaderFetchTiming]', {
+          sourceUrl: targetUrl,
+          webviewCaptureMs: nativePage.captureMs ?? null,
+          htmlBytes: nativePage.htmlBytes ?? new TextEncoder().encode(nativePage.html).byteLength,
+          serverRoundTripMs: Math.round(performance.now() - parseStartedAt),
+          serverParseMs: fallbackData.timings?.parseMs ?? null,
+        });
         return fallbackData;
       };
 
