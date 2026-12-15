@@ -147,11 +147,11 @@ test('copy text is reconstructed from cached paragraph HTML instead of flattened
   const { extractCopyText } = await import('../lib/readerIntegrity.mjs');
   assert.equal(
     extractCopyText('<p>first paragraph</p><p>second<br>line</p>', 'first paragraph second line'),
-    'first paragraph\\n\\nsecond\\nline',
+    'first paragraph\n\nsecond\nline',
   );
   assert.equal(
     extractCopyText('<p>A &amp; B</p><p>&lt;C&gt;</p>', 'flattened'),
-    'A & B\\n\\n<C>',
+    'A & B\n\n<C>',
   );
-  assert.equal(extractCopyText('', 'fallback\\r\\ntext'), 'fallback\\ntext');
+  assert.equal(extractCopyText('', 'fallback\r\ntext'), 'fallback\ntext');
 });
