@@ -65,10 +65,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const parseStartedAt = Date.now();
+    const htmlBytes = new TextEncoder().encode(html).byteLength;
+    const domStartedAt = Date.now();
     const { document } = parseHTML(html);
+    const domParseMs = Date.now() - domStartedAt;
     const navUrls = findNavigationUrls(document, pageUrl);
+    const readabilityStartedAt = Date.now();
     const reader = new Readability(document);
     const article = reader.parse();
+    const readabilityMs = Date.now() - readabilityStartedAt;
 
     if (!article || !article.content) {
       return NextResponse.json(
@@ -77,7 +83,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const contentStartedAt = Date.now();
     const { formattedHtml, plainText } = processNovelContent(article.content);
+    const contentFormatMs = Date.now() - contentStartedAt;
     if (!plainText.trim() || !formattedHtml.trim()) {
       return NextResponse.json(
         { error: 'ดึงหน้าเว็บได้ แต่ไม่พบข้อความเนื้อหาที่อ่านได้' },
@@ -91,6 +99,13 @@ export async function POST(req: NextRequest) {
       textContent: plainText,
       prevUrl: navUrls.prevUrl,
       nextUrl: navUrls.nextUrl,
+      timings: {
+        htmlBytes,
+        domParseMs,
+        readabilityMs,
+        contentFormatMs,
+        totalParseMs: Date.now() - parseStartedAt,
+      },
     });
 
   } catch (error: any) {

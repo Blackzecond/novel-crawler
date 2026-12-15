@@ -131,3 +131,13 @@ test('older same-account history refresh responses are ignored', () => {
   assert.equal(isShelfHistoryRequestCurrent(4, 4, 3, 3, 'account-A', 'account-A'), true);
   assert.equal(isShelfHistoryRequestCurrent(5, 4, 3, 3, 'account-B', 'account-A'), false);
 });
+
+
+test('cached chapter restoration preserves paragraph breaks and escapes legacy plain text', async () => {
+  const { restoreCachedReaderContent } = await import('../lib/readerIntegrity.mjs');
+  assert.equal(restoreCachedReaderContent(null, 'first paragraph\n\nsecond paragraph'), '<p>first paragraph</p><p>second paragraph</p>');
+  assert.equal(restoreCachedReaderContent('', 'first line\r\nsecond line\r\n\r\nnext'), '<p>first line<br>second line</p><p>next</p>');
+  assert.equal(restoreCachedReaderContent('<p>saved</p>', 'ignored text'), '<p>saved</p>');
+  assert.equal(restoreCachedReaderContent('<p>flattened</p>', 'first paragraph\n\nsecond paragraph'), '<p>first paragraph</p><p>second paragraph</p>');
+  assert.equal(restoreCachedReaderContent(null, '<unsafe>&'), '<p>&lt;unsafe&gt;&amp;</p>');
+});

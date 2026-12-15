@@ -6,6 +6,10 @@ export interface NativeBrowserPage {
   title: string;
   html: string;
   pages?: { url: string; title: string; html: string }[];
+  /** Time spent capturing/extracting the page inside Android WebView. */
+  captureMs?: number;
+  /** UTF-8 size of the captured HTML, before the server parse request. */
+  htmlBytes?: number;
 }
 
 const strategyKey = (projectId: string) => `novel-fetch-strategy-v1:${projectId}`;
