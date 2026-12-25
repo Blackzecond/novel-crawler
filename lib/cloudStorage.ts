@@ -166,6 +166,27 @@ function contentPath(userId: string, projectId: string, chapterId: string, kind:
   return `${userId}/${projectId}/${chapterId}/${kind}.txt`;
 }
 
+function chapterStoragePaths(
+  userId: string,
+  projectId: string,
+  row: {
+    id: string;
+    original_storage_provider: string | null;
+    original_storage_path: string | null;
+    reader_storage_path: string | null;
+    translated_storage_provider: string | null;
+    translated_storage_path: string | null;
+  },
+): string[] {
+  return [
+    row.original_storage_provider === 'supabase' ? row.original_storage_path : null,
+    row.reader_storage_path,
+    row.translated_storage_provider === 'supabase' ? row.translated_storage_path : null,
+    // pre-proofread.txt is stored at a computed path and is not recorded on the chapter row.
+    contentPath(userId, projectId, row.id, 'pre-proofread'),
+  ].filter((path): path is string => Boolean(path));
+}
+
 async function putText(path: string, value: string): Promise<void> {
   const { error } = await getSupabase().storage.from(BUCKET).upload(path, new Blob([value], { type: 'text/plain;charset=utf-8' }), {
     upsert: true,
@@ -493,11 +514,7 @@ export const supabaseStore: NovelStore = {
       reader_storage_path: string | null; translated_storage_provider: string | null; translated_storage_path: string | null;
     }>;
     for (const row of chapterRows) catalogUrls.add(row.source_url);
-    const paths = chapterRows.flatMap((row) => [
-      row.original_storage_provider === 'supabase' ? row.original_storage_path : null,
-      row.reader_storage_path,
-      row.translated_storage_provider === 'supabase' ? row.translated_storage_path : null,
-    ]).filter((path): path is string => Boolean(path));
+    const paths = chapterRows.flatMap((row) => chapterStoragePaths(userId, projectId, row));
     if (paths.length) {
       const { error } = await supabase.storage.from(BUCKET).remove(paths);
       if (error) throw error;
@@ -523,11 +540,7 @@ export const supabaseStore: NovelStore = {
   async deleteProject(id) {
     const userId = await currentUserId();
     const rows = await loadChapters([id]);
-    const paths = rows.flatMap((row) => [
-      row.original_storage_provider === 'supabase' ? row.original_storage_path : null,
-      row.reader_storage_path,
-      row.translated_storage_provider === 'supabase' ? row.translated_storage_path : null,
-    ]).filter((path): path is string => Boolean(path));
+    const paths = rows.flatMap((row) => chapterStoragePaths(userId, id, row));
     if (paths.length) {
       const { error } = await getSupabase().storage.from(BUCKET).remove(paths);
       if (error) throw error;

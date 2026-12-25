@@ -13,14 +13,17 @@ Novel Crawler remains a Next.js web application. The Android APK is a Capacitor 
 
 The workflow currently creates a debug APK for personal installation. It does not sign a Play Store release.
 
-## Source-site WebView fallback
+## Source-site WebView capture
 
-On Android, TOC creation and chapter fetching first use the existing server-side fetch pipeline. If that request fails, the app opens the source URL in a separate in-app Android WebView. The WebView:
+On Android, TOC creation and chapter fetching first use the existing server-side fetch pipeline. If that request fails because of a CAPTCHA, Cloudflare challenge, or transport error, the app opens the source URL in a separate in-app Android WebView. Capture is manual:
 
-- Runs the source site's JavaScript and keeps its cookies in Android's app-private WebView cookie store.
-- Allows the user to wait for or complete a site's CAPTCHA.
-- Attempts to capture the rendered document automatically; if the page is still showing a challenge, the user can finish the check and tap **ส่งเนื้อหาเข้าแอป**.
-- Sends the rendered HTML and final page URL to the existing TOC/chapter parser. The normal storage and chapter-cache flow remains unchanged.
+- The WebView runs the source site's JavaScript and keeps cookies in Android's app-private WebView cookie store.
+- The user can wait for the page, complete a CAPTCHA, expand a table of contents, or move between TOC pages.
+- The page is sent into the app only after the user taps the confirm/send button in the WebView. The plugin does not auto-submit the rendered document.
+- For TOC capture, the WebView can follow same-origin pagination after confirmation and return the collected pages to `/api/toc`.
+- Captured HTML and the final page URL go to the existing TOC/chapter parser. The normal storage and chapter-cache flow remains unchanged.
+
+On the project page, later chapter fetches reuse the same WebView preference. Hidden prefetch is tried first so a bulk fetch does not open a visible WebView for every chapter; if that capture still needs a challenge, the visible WebView opens for manual confirmation.
 
 After WebView succeeds for a project, the app remembers that project's preferred fetch method on that device and tries WebView first for its later chapters. This preference is local to the app; it is not written to Supabase. Cookies are never copied into Supabase or sent as cookie headers to the Next.js server.
 

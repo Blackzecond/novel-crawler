@@ -12,5 +12,4 @@ android {
 dependencies {
     implementation project(':capacitor-android')
     implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'androidx.webkit:webkit:1.14.0'
 }

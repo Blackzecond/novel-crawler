@@ -17,13 +17,12 @@ export async function POST(req: NextRequest) {
     if (!parsePublicHttpUrl(targetUrl)) {
       return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
     }
-    const forceRender = body.forceRender || false;
     const suppliedHtml = typeof body.html === 'string' ? body.html : '';
     if (new TextEncoder().encode(suppliedHtml).byteLength > 3_500_000) {
       return NextResponse.json({ error: 'หน้าเว็บมีขนาดใหญ่เกินไป' }, { status: 413 });
     }
 
-    const html = suppliedHtml || await fetchArticleHtml(targetUrl, forceRender);
+    const html = suppliedHtml || await fetchArticleHtml(targetUrl);
     const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl : targetUrl;
 
     if (html && isChallengePage(html)) {
