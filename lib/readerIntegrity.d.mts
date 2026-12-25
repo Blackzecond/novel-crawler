@@ -5,6 +5,8 @@ export function mergeReadingHistory(...collections: ReadingHistoryEntry[][]): Re
 export function escapeReaderText(value: string): string;
 export function sanitizeReaderHtml(html: string | null | undefined): string;
 export function restoreCachedReaderContent(readerContent: string | null | undefined, originalText: string | null | undefined): string;
+export function shouldLoadOriginalChapterText(includeOriginalText: boolean | undefined, originalStorageProvider: string | null | undefined, originalStoragePath: string | null | undefined): boolean;
+export function resolveCachedOriginalText(originalText: string | null | undefined, readerContent: string | null | undefined): string;
 export function extractCopyText(readerContent: string | null | undefined, fallbackText: string | null | undefined): string;
 export function isArticleTargetCurrent(article: { sourceUrl?: string; projectId?: string | null } | null | undefined, projectId: string | null | undefined, url: string): boolean;
 export function isCloudflareChallengeMarkup(input?: { url?: string; html?: string; body?: string }): boolean;

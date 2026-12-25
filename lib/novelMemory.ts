@@ -1,4 +1,5 @@
 import { getSupabase, isSupabaseConfigured } from '@/lib/supabase';
+import { joinNovelMemoryLines } from '@/lib/novelMemoryPrompt.mjs';
 
 type ConversationRow = {
   last_interaction_id: string | null;
@@ -195,7 +196,7 @@ export async function loadNovelMemoryForExtraction(projectId: string, maxCharact
   const lines = (data ?? []).map((row: any) =>
     `- [${row.node_type}] ${row.canonical_name} (ชื่อที่พบ: ${(row.source_terms ?? []).join(', ')}): ${row.summary}`
   );
-  return lines.join('\\n').slice(0, maxCharacters);
+  return joinNovelMemoryLines(lines).slice(0, maxCharacters);
 }
 
 export async function saveNovelMemoryGraph(

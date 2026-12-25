@@ -1,5 +1,6 @@
 import { supabaseStore } from '@/lib/cloudStorage';
 import { resolveChapterStatus } from '@/lib/readerIntegrity.mjs';
+import { glossaryModeFromDetection, resolveGlossaryDetection } from '@/lib/glossaryDetection.mjs';
 
 // ชั้นเก็บข้อมูลโปรเจกต์แปล — วันนี้ใช้ localStorage, วันหลังผูก Supabase
 // ทุกเมธอดเป็น async และออกแบบ signature ให้เปลี่ยนเป็น backend adapter ได้โดยไม่แก้ UI:
@@ -120,9 +121,9 @@ function normalizeProject(p: any): NovelProject | null {
     glossary: p.glossary && typeof p.glossary === 'object' ? p.glossary : {},
     glossaryTypes: p.glossaryTypes && typeof p.glossaryTypes === 'object' ? p.glossaryTypes : {},
     glossaryMetadata: p.glossaryMetadata && typeof p.glossaryMetadata === 'object' ? p.glossaryMetadata : {},
-    glossaryDetection: p.glossaryDetection && typeof p.glossaryDetection === 'object' ? { characters: p.glossaryDetection.characters === true, terms: p.glossaryDetection.terms === true } : { characters: p.glossaryMode === 'auto', terms: p.glossaryMode === 'auto' },
+    glossaryDetection: resolveGlossaryDetection(p.glossaryDetection, p.glossaryMode),
     wordReplacements: Array.isArray(p.wordReplacements) ? p.wordReplacements : [],
-    glossaryMode: p.glossaryMode === 'auto' ? 'auto' : 'manual',
+    glossaryMode: glossaryModeFromDetection(p.glossaryDetection, p.glossaryMode),
     lastReadChapterId: typeof p.lastReadChapterId === 'string' ? p.lastReadChapterId : undefined,
     createdAt: Number(p.createdAt) || Date.now(),
     updatedAt: Number(p.updatedAt) || Date.now(),
@@ -208,10 +209,14 @@ export const localStorageStore: NovelStore = {
     if (patch.glossary !== undefined) target.glossary = patch.glossary;
     if (patch.glossaryTypes !== undefined) target.glossaryTypes = patch.glossaryTypes;
     if (patch.glossaryMetadata !== undefined) target.glossaryMetadata = patch.glossaryMetadata;
-    if (patch.glossaryDetection !== undefined) target.glossaryDetection = patch.glossaryDetection;
-    if (patch.glossaryDetection !== undefined) target.glossaryMode = patch.glossaryDetection.characters || patch.glossaryDetection.terms ? 'auto' : 'manual';
+    if (patch.glossaryDetection !== undefined) {
+      target.glossaryDetection = resolveGlossaryDetection(patch.glossaryDetection);
+      target.glossaryMode = glossaryModeFromDetection(target.glossaryDetection);
+    } else if (patch.glossaryMode !== undefined) {
+      target.glossaryMode = patch.glossaryMode === 'auto' ? 'auto' : 'manual';
+      target.glossaryDetection = resolveGlossaryDetection(undefined, target.glossaryMode);
+    }
     if (patch.wordReplacements !== undefined) target.wordReplacements = patch.wordReplacements;
-    if (patch.glossaryMode !== undefined) target.glossaryMode = patch.glossaryMode;
     if (patch.lastReadChapterId !== undefined) target.lastReadChapterId = patch.lastReadChapterId;
     target.updatedAt = Date.now();
     saveAll(projects);

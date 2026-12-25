@@ -11,11 +11,14 @@ import {
 import { getStore, NovelChapter, NovelProject, TranslationProfile } from '@/lib/storage';
 import {
   detectNamedTerms, hasAiKey, loadAiSettings, saveAiSettings, translateNovelText,
+  type AiDetectPair,
 } from '@/lib/ai';
 import { loadCloudAiSettings, saveCloudAiSettings } from '@/lib/cloudPreferences';
 import DetectedGlossaryModal, { DetectedGlossaryItem } from '@/components/DetectedGlossaryModal';
 import NovelCover from '@/components/NovelCover';
-import { fetchWithNativeBrowser, prefersNativeBrowser, rememberNativeBrowser } from '@/lib/nativeBrowserFetch';
+import { fetchWithNativeBrowser, prefetchWithNativeBrowser, prefersNativeBrowser, rememberNativeBrowser } from '@/lib/nativeBrowserFetch';
+import { extractCopyText } from '@/lib/readerIntegrity.mjs';
+import { glossaryMetadataFromDetectedPair, isGlossaryAutoDetectEnabled, resolveGlossaryDetection } from '@/lib/glossaryDetection.mjs';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -23,10 +26,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // ภายหลังจะยอมรับการตั้งค่าเฉพาะเว็บต้นทางแทนค่าคงที่นี้
 const FETCH_DELAY_MS = 700;
 
-function htmlToPlainText(html: string): string {
-  if (typeof DOMParser === 'undefined') return html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').trim();
-  const parsed = new DOMParser().parseFromString(html, 'text/html');
-  return (parsed.body.textContent ?? '').split(String.fromCharCode(160)).join(' ').trim();
+function chapterPlainText(chapter: Pick<NovelChapter, 'originalText' | 'readerContent'>): string {
+  if (chapter.originalText?.trim()) return chapter.originalText;
+  return extractCopyText(chapter.readerContent, '');
+}
+
+function readerChapterHref(projectId: string, chapter: Pick<NovelChapter, 'id' | 'url'>): string {
+  const params = new URLSearchParams({ projectId, url: chapter.url });
+  if (chapter.id && !chapter.id.startsWith('catalog:')) params.set('chapterId', chapter.id);
+  return `/read?${params.toString()}`;
 }
 
 function StatusBadge({ status }: { status: NovelChapter['status'] }) {
@@ -128,10 +136,10 @@ export default function ProjectClient({ id }: { id: string }) {
   // โหลดเนื้อหาเฉพาะบทที่ผู้ใช้เปิด เพื่อลดการดาวน์โหลดนิยายทั้งเรื่องจาก Storage
   const loadChapterContent = async (chapter: NovelChapter) => {
     if (chapter.originalText !== undefined) return chapter;
-    const loadedChapter = await getStore().getChapterContent(id, chapter.id);
+    const loadedChapter = await getStore().getChapterContent(id, chapter.id, { includeOriginalText: true });
     if (!loadedChapter) return chapter;
-    if (loadedChapter.originalText === undefined && loadedChapter.readerContent) {
-      loadedChapter.originalText = htmlToPlainText(loadedChapter.readerContent);
+    if (!loadedChapter.originalText?.trim() && loadedChapter.readerContent) {
+      loadedChapter.originalText = extractCopyText(loadedChapter.readerContent, '');
     }
     applyChapter(loadedChapter);
     return loadedChapter;
@@ -153,8 +161,7 @@ export default function ProjectClient({ id }: { id: string }) {
   const fetchChapter = async (chapter: NovelChapter, forceRender = false): Promise<boolean> => {
     setBusyIds((prev) => new Set(prev).add(chapter.id));
     try {
-      const parseNativePage = async () => {
-        const nativePage = await fetchWithNativeBrowser(chapter.url);
+      const parseNativePage = async (nativePage: { url: string; html: string } | null) => {
         if (!nativePage) return null;
         const fallbackRes = await fetch('/api/parse', {
           method: 'POST',
@@ -166,22 +173,58 @@ export default function ProjectClient({ id }: { id: string }) {
           }),
         });
         const fallbackData = await fallbackRes.json().catch(() => ({}));
-        if (!fallbackRes.ok) throw new Error(fallbackData.error || 'อ่านเนื้อหาจากหน้าเว็บไม่สำเร็จ');
+        if (!fallbackRes.ok) {
+          const fallbackError = new Error(fallbackData.error || 'อ่านเนื้อหาจากหน้าเว็บไม่สำเร็จ') as Error & { status?: number; code?: string };
+          fallbackError.status = fallbackRes.status;
+          fallbackError.code = fallbackData.code;
+          throw fallbackError;
+        }
         rememberNativeBrowser(id);
         return fallbackData;
       };
 
-      // Fast path: always try the server fetch first. Only open WebView when the
-      // response indicates a challenge or the server cannot retrieve the chapter.
-      const res = await fetch('/api/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: chapter.url, forceRender, fastOnly: !forceRender && prefersNativeBrowser(id) }),
-      });
-      let data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        data = await parseNativePage();
-        if (!data) throw new Error(data?.error || 'ไม่สามารถดึงข้อมูลได้ และอุปกรณ์นี้ไม่รองรับ WebView สำรอง');
+      const parseHiddenOrVisibleWebView = async () => {
+        try {
+          const hiddenPage = await prefetchWithNativeBrowser(chapter.url);
+          const hiddenData = await parseNativePage(hiddenPage);
+          if (hiddenData) return hiddenData;
+        } catch (hiddenError) {
+          const failure = hiddenError as Error & { status?: number; code?: string };
+          if (failure.code !== 'WEBVIEW_REQUIRED' && failure.status !== 428) throw hiddenError;
+        }
+        return parseNativePage(await fetchWithNativeBrowser(chapter.url));
+      };
+
+      // Follow the same WebView preference as /read: once this project has a
+      // verified app-private session, keep using that cookie jar. Hidden prefetch
+      // is tried first so a bulk fetch does not open a visible WebView per chapter.
+      let data = null;
+      if (prefersNativeBrowser(id)) {
+        data = await parseHiddenOrVisibleWebView();
+        if (!data) throw new Error('ไม่สามารถดึงข้อมูลได้ และอุปกรณ์นี้ไม่รองรับ WebView สำรอง');
+      } else {
+        try {
+          const res = await fetch('/api/parse', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: chapter.url, forceRender }),
+          });
+          const payload = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const apiError = new Error(payload.error || 'ไม่สามารถดึงข้อมูลได้') as Error & { status?: number; code?: string };
+            apiError.status = res.status;
+            apiError.code = payload.code;
+            throw apiError;
+          }
+          data = payload;
+        } catch (serverError) {
+          const failure = serverError as Error & { status?: number; code?: string };
+          if (failure.code !== 'WEBVIEW_REQUIRED' && failure.code !== 'DIRECT_FETCH_FAILED' && failure.status !== 428) {
+            throw serverError;
+          }
+          data = await parseHiddenOrVisibleWebView();
+          if (!data) throw serverError;
+        }
       }
 
       const updated = await getStore().updateChapter(id, chapter.id, {
@@ -190,6 +233,8 @@ export default function ProjectClient({ id }: { id: string }) {
         order: chapter.order,
         originalText: data.textContent,
         readerContent: data.content,
+        translatedText: '',
+        preProofreadText: '',
         status: 'fetched',
         error: undefined,
       });
@@ -198,11 +243,11 @@ export default function ProjectClient({ id }: { id: string }) {
       // โหมดอัตโนมัติ: ตรวจชื่อ/ศัพท์เฉพาะทันทีหลังดึงบทสำเร็จ (dedupe ที่ระดับโปรเจกต์)
       if (updated) {
         const latest = await getStore().getProject(id);
-        if (latest?.glossaryMode === 'auto' && hasAiKey()) {
+        if (isGlossaryAutoDetectEnabled(latest) && hasAiKey()) {
           // Read the persisted chapter text from Storage for automatic glossary detection.
-          const storedChapter = await getStore().getChapterContent(id, updated.id);
-          const storedText = storedChapter?.originalText ?? updated.originalText;
-          if (storedText) await runDetect(chapter.title, storedText);
+          const storedChapter = await getStore().getChapterContent(id, updated.id, { includeOriginalText: true });
+          const storedText = chapterPlainText(storedChapter ?? updated);
+          if (storedText) await runDetect(chapter.title, storedText, latest);
         }
       }
       return true;
@@ -273,18 +318,20 @@ export default function ProjectClient({ id }: { id: string }) {
 
   // ---------- ศัพท์เฉพาะ (glossary) ----------
   /** เพิ่มคู่ศัพท์ใหม่เข้า glossary ของโปรเจกต์ — ข้ามคำที่มีอยู่แล้วเสมอ (dedupe) */
-  const mergeDetected = async (pairs: { zh: string; th: string; type: 'character' | 'term' }[], sourceLabel?: string) => {
+  const mergeDetected = async (pairs: AiDetectPair[], sourceLabel?: string) => {
     const latest = await getStore().getProject(id);
     if (!latest) throw new Error('ไม่พบโปรเจกต์สำหรับบันทึกคลังศัพท์');
     const glossary = { ...latest.glossary };
     const glossaryTypes = { ...latest.glossaryTypes };
-    const added: typeof pairs = [];
+    const glossaryMetadata = { ...(latest.glossaryMetadata ?? {}) };
+    const added: AiDetectPair[] = [];
     for (const pair of pairs) {
       const zh = pair.zh.trim();
       const th = pair.th.trim();
       if (!zh || !th || glossary[zh] !== undefined) continue;
       glossary[zh] = th;
       glossaryTypes[zh] = pair.type === 'character' ? 'character' : 'term';
+      glossaryMetadata[zh] = glossaryMetadataFromDetectedPair(pair);
       added.push({ ...pair, zh, th });
     }
     if (added.length === 0) {
@@ -293,7 +340,7 @@ export default function ProjectClient({ id }: { id: string }) {
         : 'ตรวจเสร็จแล้ว — AI ไม่พบชื่อหรือศัพท์เฉพาะในบทนี้');
       return;
     }
-    const updated = await getStore().updateProject(id, { glossary, glossaryTypes });
+    const updated = await getStore().updateProject(id, { glossary, glossaryTypes, glossaryMetadata });
     const savedTerms = updated ? added.filter((pair) => updated.glossary[pair.zh] === pair.th) : [];
     if (!updated || savedTerms.length !== added.length) throw new Error('บันทึกศัพท์ไม่ครบ กรุณาลองใหม่');
     setProject(updated);
@@ -304,7 +351,16 @@ export default function ProjectClient({ id }: { id: string }) {
       terms.length ? `ศัพท์: ${terms.map((pair) => pair.zh + ' → ' + pair.th).join(', ')}` : '',
     ].filter(Boolean).join(' · ');
     setGlossaryNotice(`บันทึกสำเร็จ ${savedTerms.length} รายการ${sourceLabel ? ` จากบท “${sourceLabel}”` : ''} — ${details}`);
-    setDetectedGlossary({ items: savedTerms.map((pair) => ({ zh: pair.zh, th: pair.th, type: pair.type })), sourceLabel });
+    setDetectedGlossary({
+      items: savedTerms.map((pair) => ({
+        zh: pair.zh,
+        th: pair.th,
+        type: pair.type,
+        gender: pair.gender,
+        category: pair.category,
+      })),
+      sourceLabel,
+    });
   };
 
   const saveDetectedGlossaryEdits = async (items: DetectedGlossaryItem[]) => {
@@ -312,29 +368,33 @@ export default function ProjectClient({ id }: { id: string }) {
     if (!latest) throw new Error('ไม่พบโปรเจกต์');
     const glossary = { ...latest.glossary };
     const glossaryTypes = { ...latest.glossaryTypes };
+    const glossaryMetadata = { ...(latest.glossaryMetadata ?? {}) };
     const validItems = items.filter((item) => item.zh.trim() && item.th.trim());
     const retainedSources = new Set(validItems.map((item) => item.zh.trim()));
     for (const original of detectedGlossary?.items ?? []) {
       if (!retainedSources.has(original.zh)) {
         delete glossary[original.zh];
         delete glossaryTypes[original.zh];
+        delete glossaryMetadata[original.zh];
       }
     }
     for (const item of validItems) {
       const zh = item.zh.trim(); const th = item.th.trim();
       glossary[zh] = th;
       glossaryTypes[zh] = item.type;
+      glossaryMetadata[zh] = glossaryMetadataFromDetectedPair(item);
     }
-    const updated = await getStore().updateProject(id, { glossary, glossaryTypes });
+    const updated = await getStore().updateProject(id, { glossary, glossaryTypes, glossaryMetadata });
     if (!updated) throw new Error('บันทึกการแก้ไขคลังศัพท์ไม่สำเร็จ');
     setProject(updated);
     setGlossaryNotice(`บันทึกการแก้ไขศัพท์แล้ว ${items.filter((item) => item.zh.trim() && item.th.trim()).length} รายการ`);
     setDetectedGlossary(null);
   };
 
-  const runDetect = async (chapterTitle: string, text: string) => {
+  const runDetect = async (chapterTitle: string, text: string, projectSnapshot: NovelProject | null = project) => {
     try {
-      const pairs = await detectNamedTerms(text);
+      const detection = resolveGlossaryDetection(projectSnapshot?.glossaryDetection, projectSnapshot?.glossaryMode);
+      const pairs = await detectNamedTerms(text, undefined, detection.characters || detection.terms ? detection : { characters: true, terms: true });
       await mergeDetected(pairs, chapterTitle);
     } catch (err: any) {
       if (err.message === 'AI_NOT_CONFIGURED') {
@@ -350,7 +410,7 @@ export default function ProjectClient({ id }: { id: string }) {
     setChapterNotice('');
     try {
       const chapter = await loadChapterContent(c);
-      const sourceText = chapter.originalText ?? (chapter.readerContent ? htmlToPlainText(chapter.readerContent) : '');
+      const sourceText = chapterPlainText(chapter);
       if (!sourceText.trim()) {
         setChapterNotice('ไม่พบเนื้อหาที่แคชไว้ในบท “' + c.title + '” กรุณาดึงเนื้อหาบทนี้ก่อน');
         return;
@@ -372,7 +432,7 @@ export default function ProjectClient({ id }: { id: string }) {
     setChapterNotice('');
     try {
       const chapter = await loadChapterContent(c);
-      const sourceText = chapter.originalText ?? (chapter.readerContent ? htmlToPlainText(chapter.readerContent) : '');
+      const sourceText = chapterPlainText(chapter);
       if (!sourceText.trim()) {
         setChapterNotice('ไม่พบเนื้อหาที่แคชไว้ในบท “' + c.title + '” กรุณาดึงเนื้อหาบทนี้ก่อน');
         return;
@@ -559,7 +619,7 @@ export default function ProjectClient({ id }: { id: string }) {
             )}
             <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted"><Globe className="h-3.5 w-3.5" />{project.host}<span>·</span>{total.toLocaleString('th-TH')} ตอน</p>
             {lastRead ? (
-              <Link href={`/read?projectId=${encodeURIComponent(project.id)}&url=${encodeURIComponent(lastRead.url)}`} className="mt-3 inline-flex min-h-10 max-w-full items-center gap-2 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-fg">
+              <Link href={readerChapterHref(project.id, lastRead)} className="mt-3 inline-flex min-h-10 max-w-full items-center gap-2 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-fg">
                 <History className="h-4 w-4 shrink-0" /><span className="min-w-0 truncate">อ่านต่อ · {lastRead.title}</span><ChevronRight className="h-4 w-4 shrink-0" />
               </Link>
             ) : (
@@ -603,7 +663,7 @@ export default function ProjectClient({ id }: { id: string }) {
               <div key={c.id} className="flex items-center gap-3 px-3 py-3 hover:bg-surface/50 sm:px-4">
                 {bulkDeleteMode && <input type="checkbox" checked={selected} onChange={(e) => setSelectedChapterIds(current => e.target.checked ? [...current, c.id] : current.filter(value => value !== c.id))} aria-label={`เลือกลบ ${c.title}`} className="h-4 w-4 shrink-0"/>}
                 <span className="w-8 shrink-0 text-center text-xs tabular-nums text-muted">{c.order + 1}</span>
-                <Link href={`/read?projectId=${encodeURIComponent(project.id)}&url=${encodeURIComponent(c.url)}`} className="min-w-0 flex-1 text-left">
+                <Link href={readerChapterHref(project.id, c)} className="min-w-0 flex-1 text-left">
                   <span className="line-clamp-2 block text-sm leading-snug">{c.title}</span>
                   {c.error && <span className="mt-0.5 block truncate text-xs text-danger-fg">{c.error}</span>}
                   {isLastRead && <span className="mt-1 inline-flex rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent-soft-fg">อ่านค้างไว้</span>}

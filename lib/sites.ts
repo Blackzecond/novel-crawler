@@ -3,6 +3,9 @@
 
 import { parseHTML } from 'linkedom';
 import { isChapterTitle, isLikelyChapterGroup } from '@/lib/readerIntegrity.mjs';
+import { sameSite, findNavigationUrls } from '@/lib/siteNavigation.mjs';
+
+export { findNavigationUrls };
 
 export interface ChapterLink {
   url: string;
@@ -18,13 +21,6 @@ export interface TocResult {
 // ชื่อบทแบบจีน: 第...章 / 第...回 / 序章 / 楔子 / 番外 / Chapter N
 const NAV_NOISE_RE =
   /^(首页|书架|加入书架|上一[页章]|下一[页章]|下部|上部|目录|全文阅读|开始阅读|投推荐票|新[书篇]|排行|榜|关于|联系|广告|登录|注册|手机阅读|电脑版|wap|附录|公告|打赏|订阅|评价|冲榜|previous|prev(?:ious)?|next|first|last|contact|about|home|index|back|forward|บทก่อน|บทถัดไป|ก่อนหน้า|ถัดไป)/i;
-
-function sameSite(abs: URL, base: URL): boolean {
-  if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return false;
-  const a = abs.hostname.replace(/^www\d?\./, '');
-  const b = base.hostname.replace(/^www\d?\./, '');
-  return a === b || a.endsWith('.' + b) || b.endsWith('.' + a);
-}
 
 export function extractChapterList(html: string, baseUrl: string, minGroupSize = 1): TocResult {
   const empty: TocResult = { novelTitle: null, chapters: [] };
@@ -102,29 +98,4 @@ export function extractChapterList(html: string, baseUrl: string, minGroupSize =
   }
 
   return { novelTitle, chapters };
-}
-
-export function findNavigationUrls(doc: any, baseUrl: string) {
-  let prevUrl: string | null = null;
-  let nextUrl: string | null = null;
-  const links = Array.from(doc.querySelectorAll('a'));
-
-  for (const link of links as any[]) {
-    const text = (link.textContent || '').trim().toLowerCase();
-    const href = link.getAttribute('href');
-    const rel = (link.getAttribute('rel') || '').toLowerCase();
-
-    if (!href || href.startsWith('javascript:') || href === '#' || href.startsWith('mailto:')) continue;
-
-    try {
-      const absUrl = new URL(href, baseUrl).href;
-      if (!prevUrl && (rel === 'prev' || /上一章|上一页|上一頁|บทก่อน|ก่อนหน้า|prev|previous/.test(text))) {
-        prevUrl = absUrl;
-      }
-      if (!nextUrl && (rel === 'next' || /下一章|下一页|下一頁|บทถัดไป|ถัดไป|next/.test(text))) {
-        nextUrl = absUrl;
-      }
-    } catch (e) {}
-  }
-  return { prevUrl, nextUrl };
 }
