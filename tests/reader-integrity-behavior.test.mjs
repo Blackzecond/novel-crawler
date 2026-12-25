@@ -138,6 +138,7 @@ test('cached chapter restoration preserves paragraph breaks and escapes legacy p
   assert.equal(restoreCachedReaderContent(null, 'first paragraph\n\nsecond paragraph'), '<p>first paragraph</p><p>second paragraph</p>');
   assert.equal(restoreCachedReaderContent('', 'first line\r\nsecond line\r\n\r\nnext'), '<p>first line<br>second line</p><p>next</p>');
   assert.equal(restoreCachedReaderContent('<p>saved</p>', 'ignored text'), '<p>saved</p>');
+  assert.equal(restoreCachedReaderContent('<p><img src=x onerror=alert(1)></p><p>next</p>', 'ignored'), '<p>&lt;img src=x onerror=alert(1)&gt;</p><p>next</p>');
   assert.equal(restoreCachedReaderContent('<p>flattened</p>', 'first paragraph\n\nsecond paragraph'), '<p>first paragraph</p><p>second paragraph</p>');
   assert.equal(restoreCachedReaderContent(null, '<unsafe>&'), '<p>&lt;unsafe&gt;&amp;</p>');
 });

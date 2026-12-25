@@ -1,39 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseHTML } from 'linkedom';
 import { Readability } from '@mozilla/readability';
-import { fetchArticleHtml, FetchChallengeError, FetchTransportError, isChallengePage } from '@/lib/fetchHtml';
+import { fetchArticleHtml, FetchChallengeError, FetchTransportError, isChallengePage, UrlSafetyError } from '@/lib/fetchHtml';
+import { processNovelContent } from '@/lib/parseNovelContent.mjs';
+import { parsePublicHttpUrl } from '@/lib/urlSafety.mjs';
 import { findNavigationUrls } from '@/lib/sites';
-
-function processNovelContent(rawHtml: string) {
-  if (!rawHtml) return { formattedHtml: '', plainText: '' };
-
-  let clean = rawHtml
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/(<br\s*\/?>\s*)+/gi, '</p><p>')
-    .replace(/<p>\s*<\/p>/gi, '');
-
-  if (!clean.startsWith('<p>')) {
-    clean = `<p>${clean}</p>`;
-  }
-
-  const { document } = parseHTML(`<div>${clean}</div>`);
-  let paragraphs = Array.from(document.querySelectorAll('p'))
-    .map((p: any) => (p.textContent || '').trim())
-    .filter((text: string) => text.length > 0);
-
-  // Some novels are structured as lists rather than paragraphs. Preserve each
-  // list item as a paragraph instead of returning a successful empty article.
-  if (!paragraphs.length) {
-    paragraphs = Array.from(document.querySelectorAll('li'))
-      .map((item: any) => (item.textContent || '').trim())
-      .filter((text: string) => text.length > 0);
-  }
-
-  const plainText = paragraphs.join('\n\n');
-  const formattedHtml = paragraphs.map((text: string) => `<p>${text}</p>`).join('');
-
-  return { formattedHtml, plainText };
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -42,7 +13,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'กรุณาระบุ URL' }, { status: 400 });
     }
 
-    const targetUrl = body.url;
+    const targetUrl = typeof body.url === 'string' ? body.url : '';
+    if (!parsePublicHttpUrl(targetUrl)) {
+      return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
+    }
     const forceRender = body.forceRender || false;
     const suppliedHtml = typeof body.html === 'string' ? body.html : '';
     if (new TextEncoder().encode(suppliedHtml).byteLength > 3_500_000) {
@@ -109,6 +83,9 @@ export async function POST(req: NextRequest) {
     });
 
   } catch (error: any) {
+    if (error instanceof UrlSafetyError) {
+      return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
+    }
     if (error instanceof FetchChallengeError) {
       return NextResponse.json(
         { code: 'WEBVIEW_REQUIRED', error: error.message },

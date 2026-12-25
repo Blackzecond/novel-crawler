@@ -1,21 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseHTML } from 'linkedom';
 import { fetchArticleHtml } from '@/lib/fetchHtml';
-
-
-function isPublicHttpUrl(value: string): URL | null {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    const host = url.hostname.toLowerCase();
-    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
-      || host === '127.0.0.1' || host === '::1'
-      || /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return null;
-    return url;
-  } catch {
-    return null;
-  }
-}
+import { parsePublicHttpUrl } from '@/lib/urlSafety.mjs';
 
 function absoluteImageUrl(raw: string | null | undefined, baseUrl: string): string | null {
   if (!raw) return null;
@@ -134,7 +120,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => null);
     const pageUrl = typeof body?.url === 'string' ? body.url : '';
-    if (!isPublicHttpUrl(pageUrl)) {
+    if (!parsePublicHttpUrl(pageUrl)) {
       return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
     }
 
