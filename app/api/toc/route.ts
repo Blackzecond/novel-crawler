@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { parseHTML } from 'linkedom';
-import { fetchArticleHtml, FetchChallengeError, FetchTransportError, isChallengePage } from '@/lib/fetchHtml';
+import { fetchArticleHtml, FetchChallengeError, FetchTransportError, isChallengePage, UrlSafetyError } from '@/lib/fetchHtml';
 import { extractChapterList, findNavigationUrls } from '@/lib/sites';
+import { parsePublicHttpUrl } from '@/lib/urlSafety.mjs';
 
 // Analyze whether the supplied URL is a novel directory (目录) or a chapter page.
 export async function POST(req: NextRequest) {
@@ -11,7 +12,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'กรุณาระบุ URL' }, { status: 400 });
     }
 
-    const targetUrl: string = body.url;
+    const targetUrl: string = typeof body.url === 'string' ? body.url : '';
+    if (!parsePublicHttpUrl(targetUrl)) {
+      return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
+    }
     const forceRender: boolean = body.forceRender || false;
     const suppliedHtml = typeof body.html === 'string' ? body.html : '';
     const suppliedPages = Array.isArray(body.pages) ? body.pages.slice(0, 50).filter((page: any) =>
@@ -85,6 +89,9 @@ export async function POST(req: NextRequest) {
         'หน้านี้เป็นหน้าบทหรือไม่พบรายการบท — ให้วางลิงก์หน้าสารบัญ (目录/章节列表) ของเรื่อง หรือกดอ่านด่วนต่อจากนี้',
     });
   } catch (error: any) {
+    if (error instanceof UrlSafetyError) {
+      return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
+    }
     if (error instanceof FetchChallengeError) {
       return NextResponse.json(
         { code: 'WEBVIEW_REQUIRED', error: error.message },

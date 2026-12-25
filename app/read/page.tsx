@@ -21,7 +21,7 @@ import {
 } from '@/lib/cloudPreferences';
 import DetectedGlossaryModal, { DetectedGlossaryItem } from '@/components/DetectedGlossaryModal';
 import { fetchWithNativeBrowser, prefetchWithNativeBrowser, prefersNativeBrowser, rememberNativeBrowser } from '@/lib/nativeBrowserFetch';
-import { escapeReaderText, restoreCachedReaderContent, extractCopyText, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
+import { sanitizeReaderHtml, restoreCachedReaderContent, extractCopyText, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
 
 interface ArticleData {
   title: string;
@@ -1571,7 +1571,7 @@ export default function ReaderPage() {
               <div
                 className={`space-y-4 [&>p]:mb-4 [&>p]:block leading-[1.75] ${fontClasses[fontFamily]}`}
                 style={{ fontSize: `${fontSize}px` }}
-                dangerouslySetInnerHTML={{ __html: applyWordReplacementsToHtml(article.content, readerProject?.wordReplacements ?? []) }}
+                dangerouslySetInnerHTML={{ __html: applyWordReplacementsToHtml(sanitizeReaderHtml(article.content), readerProject?.wordReplacements ?? []) }}
               />
             )}
 

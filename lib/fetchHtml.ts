@@ -15,7 +15,10 @@ export class FetchTransportError extends Error {
   }
 }
 
+export { UrlSafetyError } from '@/lib/urlSafety.mjs';
+
 import { isCloudflareChallengeMarkup } from '@/lib/readerIntegrity.mjs';
+import { fetchPublicHttp, UrlSafetyError } from '@/lib/urlSafety.mjs';
 
 export function isChallengePage(html: string): boolean {
   return isCloudflareChallengeMarkup({ html });
@@ -36,14 +39,13 @@ export async function fetchArticleHtml(targetUrl: string, _forceRender = false):
   const hostname = (() => { try { return new URL(targetUrl).hostname; } catch { return 'invalid-url'; } })();
   const startedAt = Date.now();
   try {
-    const response = await fetch(targetUrl, {
+    const { response } = await fetchPublicHttp(targetUrl, {
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
         'Accept-Language': 'zh-CN,zh;q=0.9,th;q=0.8,en;q=0.7',
       },
       signal: AbortSignal.timeout(3000),
-      redirect: 'follow',
     });
     const html = await response.text();
     if (isChallengeResponse(response, html)) throw new FetchChallengeError();
@@ -58,7 +60,7 @@ export async function fetchArticleHtml(targetUrl: string, _forceRender = false):
     }
     return html;
   } catch (error) {
-    if (error instanceof FetchChallengeError || error instanceof FetchTransportError) throw error;
+    if (error instanceof FetchChallengeError || error instanceof FetchTransportError || error instanceof UrlSafetyError) throw error;
     console.info('[fetchArticleHtml]', {
       host: hostname,
       totalMs: Date.now() - startedAt,
