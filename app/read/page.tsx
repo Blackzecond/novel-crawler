@@ -47,7 +47,6 @@ interface HistoryItem {
 async function fetchParsedChapterFromSource(
   targetUrl: string,
   activeProjectId: string | null,
-  forceRender = false,
 ): Promise<any> {
   const parseNativePage = async (nativePage: { url: string; html: string; captureMs?: number; htmlBytes?: number } | null) => {
     if (!nativePage) return null;
@@ -93,7 +92,7 @@ async function fetchParsedChapterFromSource(
       const res = await fetch('/api/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: targetUrl, forceRender }),
+        body: JSON.stringify({ url: targetUrl }),
       });
       const contentType = res.headers.get('content-type');
       if (!contentType || !contentType.includes('application/json')) {
@@ -375,7 +374,7 @@ export default function ReaderPage() {
     );
   };
 
-  const fetchArticle = async (targetUrl: string, forceRender = false, projectIdOverride?: string | null, chapterIdOverride?: string | null) => {
+  const fetchArticle = async (targetUrl: string, forceRefetch = false, projectIdOverride?: string | null, chapterIdOverride?: string | null) => {
     if (!targetUrl) return;
     const activeProjectId = projectIdOverride === undefined ? projectId : projectIdOverride;
     const requestedChapterId = chapterIdOverride || null;
@@ -394,9 +393,9 @@ export default function ReaderPage() {
     setTranslationBusy(false); setEditorBusy(false);
     setLoading(true); setError(''); setUrl(targetUrl); setAutoScroll(false);
     const cacheKey = `${activeProjectId ?? 'standalone'}:${targetUrl}`;
-    if (forceRender) chapterCacheRef.current.delete(cacheKey);
+    if (forceRefetch) chapterCacheRef.current.delete(cacheKey);
     try {
-      if (!forceRender) {
+      if (!forceRefetch) {
         const inMemoryArticle = chapterCacheRef.current.get(cacheKey);
         if (inMemoryArticle && (!activeProjectId || readerProject?.id === activeProjectId)) {
           setArticle(inMemoryArticle);
@@ -438,7 +437,7 @@ export default function ReaderPage() {
           ? Promise.resolve(readerProject)
           : getStore().getProject(activeProjectId);
 
-        if (!forceRender && requestedChapterId) {
+        if (!forceRefetch && requestedChapterId) {
           cached = await getStore().getChapterContent(activeProjectId, requestedChapterId, {
             includeOriginalText: true,
             includeTranslatedText: true,
@@ -519,14 +518,14 @@ export default function ReaderPage() {
             ?? null;
         }
       }
-      if (!cached && !forceRender && activeProjectId && project && chapter && chapter.status !== 'pending') {
+      if (!cached && !forceRefetch && activeProjectId && project && chapter && chapter.status !== 'pending') {
         cached = await getStore().getChapterContent(activeProjectId, chapter.id, {
           includeOriginalText: true,
           includeTranslatedText: true,
         });
         if (!isCurrentRequest()) return;
       }
-      if (!forceRender && activeProjectId && project && chapter && chapter.status !== 'pending') {
+      if (!forceRefetch && activeProjectId && project && chapter && chapter.status !== 'pending') {
         if (cached && (cached.readerContent !== undefined || cached.originalText !== undefined)) {
           const index = project.chapters.findIndex((item) => item.url === targetUrl);
           const cachedOriginal = resolveCachedOriginalText(cached.originalText, cached.readerContent);
@@ -562,7 +561,7 @@ export default function ReaderPage() {
           window.scrollTo({ top: 0, behavior: 'smooth' }); return;
         }
       }
-      const data = await fetchParsedChapterFromSource(targetUrl, activeProjectId, forceRender);
+      const data = await fetchParsedChapterFromSource(targetUrl, activeProjectId);
       if (!isCurrentRequest()) return;
       let articleData: ArticleData = {
         ...data,
@@ -624,7 +623,7 @@ export default function ReaderPage() {
               readerContent: data.content,
               // A forced re-fetch may replace corrupted source content; discard any
               // translation tied to the previous body instead of showing stale text.
-              ...(forceRender ? { translatedText: '', preProofreadText: '' } : {}),
+              ...(forceRefetch ? { translatedText: '', preProofreadText: '' } : {}),
               status: 'fetched',
               error: undefined,
             });

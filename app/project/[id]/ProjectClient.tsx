@@ -158,7 +158,7 @@ export default function ProjectClient({ id }: { id: string }) {
     }
   };
 
-  const fetchChapter = async (chapter: NovelChapter, forceRender = false): Promise<boolean> => {
+  const fetchChapter = async (chapter: NovelChapter): Promise<boolean> => {
     setBusyIds((prev) => new Set(prev).add(chapter.id));
     try {
       const parseNativePage = async (nativePage: { url: string; html: string } | null) => {
@@ -207,7 +207,7 @@ export default function ProjectClient({ id }: { id: string }) {
           const res = await fetch('/api/parse', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: chapter.url, forceRender }),
+            body: JSON.stringify({ url: chapter.url }),
           });
           const payload = await res.json().catch(() => ({}));
           if (!res.ok) {

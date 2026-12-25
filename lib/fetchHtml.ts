@@ -33,9 +33,8 @@ function isChallengeResponse(response: Response, html: string): boolean {
 /**
  * Fetches the page directly from its source.
  * External scraping/proxy services are intentionally disabled.
- * forceRender remains accepted for API compatibility but does not invoke a proxy.
  */
-export async function fetchArticleHtml(targetUrl: string, _forceRender = false): Promise<string> {
+export async function fetchArticleHtml(targetUrl: string): Promise<string> {
   const hostname = (() => { try { return new URL(targetUrl).hostname; } catch { return 'invalid-url'; } })();
   const startedAt = Date.now();
   try {

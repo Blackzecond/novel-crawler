@@ -16,7 +16,6 @@ export async function POST(req: NextRequest) {
     if (!parsePublicHttpUrl(targetUrl)) {
       return NextResponse.json({ error: 'URL ไม่ถูกต้อง' }, { status: 400 });
     }
-    const forceRender: boolean = body.forceRender || false;
     const suppliedHtml = typeof body.html === 'string' ? body.html : '';
     const suppliedPages = Array.isArray(body.pages) ? body.pages.slice(0, 50).filter((page: any) =>
       page && typeof page.html === 'string' && typeof page.url === 'string'
@@ -34,7 +33,7 @@ export async function POST(req: NextRequest) {
         return pageHost === targetHost || pageHost.endsWith('.' + targetHost) || targetHost.endsWith('.' + pageHost);
       } catch { return false; }
     });
-    const html = pages.length ? pages[0].html : (suppliedHtml || await fetchArticleHtml(targetUrl, forceRender));
+    const html = pages.length ? pages[0].html : (suppliedHtml || await fetchArticleHtml(targetUrl));
     const pageUrl = pages.length ? pages[0].url : (typeof body.pageUrl === 'string' ? body.pageUrl : targetUrl);
 
     if ((pages.length && pages.some((page: any) => isChallengePage(page.html))) || (html && isChallengePage(html))) {
