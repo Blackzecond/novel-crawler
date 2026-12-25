@@ -1,7 +1,8 @@
 import type { GlossaryDetection, GlossaryMetadata, NewProjectData, NovelChapter, NovelProject, NovelStore, WordReplacement } from '@/lib/storage';
 import { getSupabase } from '@/lib/supabase';
 import { importNovelMemoryBundle, type NovelMemoryBackup } from '@/lib/novelMemory';
-import { withStableReplacementOrder, resolveChapterStatus } from '@/lib/readerIntegrity.mjs';
+import { withStableReplacementOrder, resolveChapterStatus, shouldLoadOriginalChapterText, resolveCachedOriginalText } from '@/lib/readerIntegrity.mjs';
+import { glossaryModeFromDetection, resolveGlossaryDetection } from '@/lib/glossaryDetection.mjs';
 
 const BUCKET = 'novel-content';
 
@@ -62,9 +63,9 @@ function mapProject(row: ProjectRow, fetchedChapters: NovelChapter[], glossary: 
     glossary,
     glossaryTypes,
     glossaryMetadata: row.glossary_metadata ?? {},
-    glossaryDetection: row.glossary_detection ?? { characters: row.glossary_mode === 'auto', terms: row.glossary_mode === 'auto' },
+    glossaryDetection: resolveGlossaryDetection(row.glossary_detection, row.glossary_mode),
     wordReplacements,
-    glossaryMode: row.glossary_mode,
+    glossaryMode: glossaryModeFromDetection(row.glossary_detection, row.glossary_mode),
     lastReadChapterId: row.last_read_chapter_id ?? undefined,
     chapters,
     createdAt: toTimestamp(row.created_at),
@@ -233,9 +234,9 @@ export const supabaseStore: NovelStore = {
     const includeTranslatedText = options.includeTranslatedText !== false;
     const chapter = mapChapter(row);
     const [originalText, readerContent, translatedText, preProofreadText] = await Promise.all([
-      // readerContent is the rendered form of the original chapter. Avoid
-      // downloading the duplicate original file when the Reader cache exists.
-      includeOriginalText && !row.reader_storage_path && row.original_storage_provider === 'supabase'
+      // Always load original.txt for reader/translate paths. Reader HTML is the
+      // rendered form, but originalText is required to preserve paragraph breaks.
+      shouldLoadOriginalChapterText(includeOriginalText, row.original_storage_provider, row.original_storage_path)
         ? readText(row.original_storage_path)
         : Promise.resolve(undefined),
       row.reader_storage_path ? readText(row.reader_storage_path) : Promise.resolve(undefined),
@@ -246,7 +247,10 @@ export const supabaseStore: NovelStore = {
         ? readText(contentPath(userId, projectId, row.id, 'pre-proofread'), true)
         : Promise.resolve(undefined),
     ]);
-    if (originalText !== undefined) chapter.originalText = originalText;
+    if (includeOriginalText) {
+      const resolvedOriginal = resolveCachedOriginalText(originalText, readerContent);
+      if (resolvedOriginal) chapter.originalText = resolvedOriginal;
+    }
     if (readerContent !== undefined) chapter.readerContent = readerContent;
     if (translatedText !== undefined) chapter.translatedText = translatedText;
     if (preProofreadText !== undefined) chapter.preProofreadText = preProofreadText;
@@ -291,9 +295,14 @@ export const supabaseStore: NovelStore = {
     if (patch.title !== undefined) update.title = patch.title;
     if (patch.coverUrl !== undefined) update.cover_url = patch.coverUrl || null;
     if (patch.translationProfile !== undefined) update.translation_profile = patch.translationProfile;
-    if (patch.glossaryMode !== undefined) update.glossary_mode = patch.glossaryMode;
     if (patch.glossaryMetadata !== undefined) update.glossary_metadata = patch.glossaryMetadata;
-    if (patch.glossaryDetection !== undefined) { update.glossary_detection = patch.glossaryDetection; update.glossary_mode = patch.glossaryDetection.characters || patch.glossaryDetection.terms ? 'auto' : 'manual'; }
+    if (patch.glossaryDetection !== undefined) {
+      update.glossary_detection = patch.glossaryDetection;
+      update.glossary_mode = glossaryModeFromDetection(patch.glossaryDetection);
+    } else if (patch.glossaryMode !== undefined) {
+      update.glossary_mode = patch.glossaryMode;
+      update.glossary_detection = resolveGlossaryDetection(undefined, patch.glossaryMode);
+    }
     if (patch.lastReadChapterId !== undefined) update.last_read_chapter_id = patch.lastReadChapterId || null;
     if (Object.keys(update).length > 1 || patch.glossary !== undefined || patch.glossaryTypes !== undefined) {
       const { error } = await supabase.from('novel_projects').update(update).eq('id', id).eq('user_id', userId);

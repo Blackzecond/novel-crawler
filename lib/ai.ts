@@ -1,5 +1,6 @@
 import type { GlobalDictionaryPromptTerm } from '@/lib/globalDictionary';
 import type { TranslationProfile } from '@/lib/storage';
+import { formatNovelMemoryChapterInput, formatNovelMemoryUserPrompt } from '@/lib/novelMemoryPrompt.mjs';
 // AI provider layer for Novel Crawler.
 // API keys remain in this browser's localStorage. Gemini uses the native Interactions API; other providers use OpenAI-compatible Chat Completions.
 
@@ -430,9 +431,7 @@ export async function extractNovelMemory(
 ): Promise<NovelMemoryExtraction> {
   const cfg = settings ?? loadAiSettings();
   if (!chapters.length) return { nodes: [], edges: [] };
-  const chapterInput = chapters.map((chapter) =>
-    `[ตอนที่ ${chapter.order + 1}: ${chapter.title}]\\n${chapter.sourceText.slice(0, 18000)}`
-  ).join('\\n\\n');
+  const chapterInput = formatNovelMemoryChapterInput(chapters);
   const systemPrompt = [
     'You maintain a compact, factual memory graph for a long-running Chinese web novel translated into Thai.',
     'Extract only durable facts useful for understanding later chapters: identities, aliases, affiliations, relationships, locations, cultivation facts, important objects, unresolved promises, secrets already revealed, and consequential events.',
@@ -445,7 +444,7 @@ export async function extractNovelMemory(
   ].join(' ');
   const result = await requestChatCompletion(cfg, [
     { role: 'system', content: systemPrompt },
-    { role: 'user', content: (existingMemory ? 'Existing memory to update:\\n' + existingMemory + '\\n\\n' : '') + 'New chapter sources:\\n' + chapterInput },
+    { role: 'user', content: formatNovelMemoryUserPrompt(existingMemory, chapterInput) },
   ], 8192, 0.1, 'medium');
   const raw = result.content.slice(result.content.indexOf('{'), result.content.lastIndexOf('}') + 1);
   if (!raw) throw new Error('AI ไม่ส่งข้อมูล Memory ในรูปแบบ JSON');

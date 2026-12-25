@@ -21,7 +21,7 @@ import {
 } from '@/lib/cloudPreferences';
 import DetectedGlossaryModal, { DetectedGlossaryItem } from '@/components/DetectedGlossaryModal';
 import { fetchWithNativeBrowser, prefetchWithNativeBrowser, prefersNativeBrowser, rememberNativeBrowser } from '@/lib/nativeBrowserFetch';
-import { sanitizeReaderHtml, restoreCachedReaderContent, extractCopyText, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
+import { sanitizeReaderHtml, restoreCachedReaderContent, extractCopyText, resolveCachedOriginalText, isReaderTargetCurrent, isArticleTargetCurrent, mergeReadingHistory } from '@/lib/readerIntegrity.mjs';
 
 interface ArticleData {
   title: string;
@@ -42,6 +42,97 @@ interface HistoryItem {
   title: string;
   readAt: number;
   projectId?: string | null;
+}
+
+async function fetchParsedChapterFromSource(
+  targetUrl: string,
+  activeProjectId: string | null,
+  forceRender = false,
+): Promise<any> {
+  const parseNativePage = async (nativePage: { url: string; html: string; captureMs?: number; htmlBytes?: number } | null) => {
+    if (!nativePage) return null;
+    const parseStartedAt = performance.now();
+    const fallbackRes = await fetch('/api/parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: targetUrl, pageUrl: nativePage.url, html: nativePage.html }),
+    });
+    const fallbackData = await fallbackRes.json().catch(() => ({}));
+    if (!fallbackRes.ok) {
+      const fallbackError = new Error(fallbackData.error || 'อ่านเนื้อหาจากหน้าเว็บไม่สำเร็จ') as Error & { status?: number; code?: string };
+      fallbackError.status = fallbackRes.status;
+      fallbackError.code = fallbackData.code;
+      throw fallbackError;
+    }
+    if (activeProjectId) rememberNativeBrowser(activeProjectId);
+    console.info('[ReaderFetchTiming]', {
+      sourceUrl: targetUrl,
+      webviewCaptureMs: nativePage.captureMs ?? null,
+      htmlBytes: nativePage.htmlBytes ?? new TextEncoder().encode(nativePage.html).byteLength,
+      serverRoundTripMs: Math.round(performance.now() - parseStartedAt),
+      serverParseMs: fallbackData.timings?.totalParseMs ?? null,
+    });
+    return fallbackData;
+  };
+
+  // Once this project has passed CAPTCHA in the app WebView, prefer that same
+  // app-private cookie session for later chapters. Server fetches cannot read
+  // Android WebView cookies and would otherwise trigger a fresh challenge each time.
+  let data = null;
+  if (activeProjectId && prefersNativeBrowser(activeProjectId)) {
+    const visiblePage = await fetchWithNativeBrowser(targetUrl);
+    if (!visiblePage) throw new Error('ไม่สามารถเปิด WebView เพื่อดึงเนื้อหาใหม่ได้');
+    data = await parseNativePage(visiblePage);
+  }
+
+  // Before the app has a verified WebView session, try direct fetch first.
+  // Confirmed challenges use the visible WebView; transport errors may use its
+  // hidden instance, which shares the same Android CookieManager.
+  if (!data) {
+    try {
+      const res = await fetch('/api/parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: targetUrl, forceRender }),
+      });
+      const contentType = res.headers.get('content-type');
+      if (!contentType || !contentType.includes('application/json')) {
+        const rawText = await res.text().catch(() => '');
+        throw new Error(`Server ตอบกลับผิดพลาด (${res.status}): ${rawText.slice(0, 100)}...`);
+      }
+      const payload = await res.json();
+      if (!res.ok) {
+        const apiError = new Error(payload.error || 'เกิดข้อผิดพลาด') as Error & { status?: number; code?: string };
+        apiError.status = res.status;
+        apiError.code = payload.code;
+        throw apiError;
+      }
+      data = payload;
+    } catch (serverError) {
+      const failure = serverError as Error & { status?: number; code?: string };
+      let nativePage = null;
+      if (failure.code === 'WEBVIEW_REQUIRED' || failure.status === 428) {
+        nativePage = await fetchWithNativeBrowser(targetUrl);
+      } else if (failure.code === 'DIRECT_FETCH_FAILED') {
+        nativePage = await fetchWithNativeBrowser(targetUrl);
+      } else {
+        throw serverError;
+      }
+      if (!nativePage) throw serverError;
+      try {
+        const nativeData = await parseNativePage(nativePage);
+        if (!nativeData) throw serverError;
+        data = nativeData;
+      } catch (nativeError) {
+        const nativeFailure = nativeError as Error & { status?: number; code?: string };
+        if (nativeFailure.code !== 'WEBVIEW_REQUIRED' && nativeFailure.status !== 428) throw nativeError;
+        const visiblePage = await fetchWithNativeBrowser(targetUrl);
+        if (!visiblePage) throw nativeError;
+        data = await parseNativePage(visiblePage);
+      }
+    }
+  }
+  return data;
 }
 
 function readerErrorMessage(error: unknown, fallback: string): string {
@@ -356,7 +447,8 @@ export default function ReaderPage() {
           if (cached && (cached.url !== targetUrl || cached.status === 'pending')) cached = null;
 
           if (cached && (cached.readerContent !== undefined || cached.originalText !== undefined)) {
-            const cachedHtml = restoreCachedReaderContent(cached.readerContent, cached.originalText);
+            const cachedOriginal = resolveCachedOriginalText(cached.originalText, cached.readerContent);
+            const cachedHtml = restoreCachedReaderContent(cached.readerContent, cachedOriginal);
             const cachedArticle: ArticleData = {
               title: cached.title,
               chapterId: cached.id,
@@ -365,7 +457,7 @@ export default function ReaderPage() {
               content: cachedHtml,
               translatedText: cached.translatedText,
               preProofreadText: cached.preProofreadText,
-              textContent: cached.originalText ?? (cached.readerContent ?? '').replace(/<[^>]*>/g, ' ').trim(),
+              textContent: cachedOriginal || extractCopyText(cached.readerContent, ''),
               prevUrl: null,
               nextUrl: null,
             };
@@ -405,11 +497,7 @@ export default function ReaderPage() {
                   return updated;
                 });
                 if (index === projectSnapshot.chapters.length - 1) {
-                  void fetch('/api/parse', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url: targetUrl }),
-                  }).then(async (response) => response.ok ? response.json() : null).then((fresh) => {
+                  void fetchParsedChapterFromSource(targetUrl, activeProjectId).then((fresh) => {
                     if (!fresh?.nextUrl || !isCurrentRequest()) return;
                     const refreshed = { ...cachedArticle, nextUrl: fresh.nextUrl };
                     chapterCacheRef.current.set(cacheKey, refreshed);
@@ -441,12 +529,13 @@ export default function ReaderPage() {
       if (!forceRender && activeProjectId && project && chapter && chapter.status !== 'pending') {
         if (cached && (cached.readerContent !== undefined || cached.originalText !== undefined)) {
           const index = project.chapters.findIndex((item) => item.url === targetUrl);
-          const cachedHtml = restoreCachedReaderContent(cached.readerContent, cached.originalText);
+          const cachedOriginal = resolveCachedOriginalText(cached.originalText, cached.readerContent);
+          const cachedHtml = restoreCachedReaderContent(cached.readerContent, cachedOriginal);
           const cachedArticle: ArticleData = {
             title: chapter.title, chapterId: chapter.id, sourceUrl: targetUrl, projectId: activeProjectId, content: cachedHtml,
             translatedText: cached.translatedText,
             preProofreadText: cached.preProofreadText,
-            textContent: cached.originalText ?? (cached.readerContent ?? '').replace(/<[^>]*>/g, ' ').trim(),
+            textContent: cachedOriginal || extractCopyText(cached.readerContent, ''),
             prevUrl: index > 0 ? project.chapters[index - 1].url : null,
             nextUrl: index >= 0 && index < project.chapters.length - 1 ? project.chapters[index + 1].url : null,
           };
@@ -462,8 +551,7 @@ export default function ReaderPage() {
           void getStore().updateProject(activeProjectId, { lastReadChapterId: chapter.id }).catch((progressError) => console.warn('Could not update last-read progress:', progressError));
           if (index === project.chapters.length - 1) {
             // Recheck a cached final chapter in the background for newly published next chapters.
-            void fetch('/api/parse', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: targetUrl }) })
-              .then(async (response) => response.ok ? response.json() : null)
+            void fetchParsedChapterFromSource(targetUrl, activeProjectId)
               .then((fresh) => {
                 if (!fresh?.nextUrl) return;
                 const refreshed = { ...cachedArticle, nextUrl: fresh.nextUrl };
@@ -474,89 +562,7 @@ export default function ReaderPage() {
           window.scrollTo({ top: 0, behavior: 'smooth' }); return;
         }
       }
-      const parseNativePage = async (nativePage: { url: string; html: string; captureMs?: number; htmlBytes?: number } | null) => {
-        if (!nativePage) return null;
-        const parseStartedAt = performance.now();
-        const fallbackRes = await fetch('/api/parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: targetUrl, pageUrl: nativePage.url, html: nativePage.html }),
-        });
-        const fallbackData = await fallbackRes.json().catch(() => ({}));
-        if (!fallbackRes.ok) {
-          const fallbackError = new Error(fallbackData.error || 'อ่านเนื้อหาจากหน้าเว็บไม่สำเร็จ') as Error & { status?: number; code?: string };
-          fallbackError.status = fallbackRes.status;
-          fallbackError.code = fallbackData.code;
-          throw fallbackError;
-        }
-        if (activeProjectId) rememberNativeBrowser(activeProjectId);
-        console.info('[ReaderFetchTiming]', {
-          sourceUrl: targetUrl,
-          webviewCaptureMs: nativePage.captureMs ?? null,
-          htmlBytes: nativePage.htmlBytes ?? new TextEncoder().encode(nativePage.html).byteLength,
-          serverRoundTripMs: Math.round(performance.now() - parseStartedAt),
-          serverParseMs: fallbackData.timings?.totalParseMs ?? null,
-        });
-        return fallbackData;
-      };
-
-      // Once this project has passed CAPTCHA in the app WebView, prefer that same
-      // app-private cookie session for later chapters. Server fetches cannot read
-      // Android WebView cookies and would otherwise trigger a fresh challenge each time.
-      let data = null;
-      if (activeProjectId && prefersNativeBrowser(activeProjectId)) {
-        const visiblePage = await fetchWithNativeBrowser(targetUrl);
-        if (!visiblePage) throw new Error('ไม่สามารถเปิด WebView เพื่อดึงเนื้อหาใหม่ได้');
-        data = await parseNativePage(visiblePage);
-      }
-
-      // Before the app has a verified WebView session, try direct fetch first.
-      // Confirmed challenges use the visible WebView; transport errors may use its
-      // hidden instance, which shares the same Android CookieManager.
-      if (!data) {
-        try {
-          const res = await fetch('/api/parse', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: targetUrl, forceRender }),
-          });
-          const contentType = res.headers.get('content-type');
-          if (!contentType || !contentType.includes('application/json')) {
-            const rawText = await res.text().catch(() => '');
-            throw new Error(`Server ตอบกลับผิดพลาด (${res.status}): ${rawText.slice(0, 100)}...`);
-          }
-          const payload = await res.json();
-          if (!res.ok) {
-            const apiError = new Error(payload.error || 'เกิดข้อผิดพลาด') as Error & { status?: number; code?: string };
-            apiError.status = res.status;
-            apiError.code = payload.code;
-            throw apiError;
-          }
-          data = payload;
-        } catch (serverError) {
-          const failure = serverError as Error & { status?: number; code?: string };
-          let nativePage = null;
-          if (failure.code === 'WEBVIEW_REQUIRED' || failure.status === 428) {
-            nativePage = await fetchWithNativeBrowser(targetUrl);
-          } else if (failure.code === 'DIRECT_FETCH_FAILED') {
-            nativePage = await fetchWithNativeBrowser(targetUrl);
-          } else {
-            throw serverError;
-          }
-          if (!nativePage) throw serverError;
-          try {
-            const nativeData = await parseNativePage(nativePage);
-            if (!nativeData) throw serverError;
-            data = nativeData;
-          } catch (nativeError) {
-            const nativeFailure = nativeError as Error & { status?: number; code?: string };
-            if (nativeFailure.code !== 'WEBVIEW_REQUIRED' && nativeFailure.status !== 428) throw nativeError;
-            const visiblePage = await fetchWithNativeBrowser(targetUrl);
-            if (!visiblePage) throw nativeError;
-            data = await parseNativePage(visiblePage);
-          }
-        }
-      }
+      const data = await fetchParsedChapterFromSource(targetUrl, activeProjectId, forceRender);
       if (!isCurrentRequest()) return;
       let articleData: ArticleData = {
         ...data,
